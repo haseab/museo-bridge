@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/its4ff/museo-kit.git",
+  "base": "d58a6ca8517bbe2f3fb629e660978fda16a95c47",
+  "features": "bc9a4ff62d733afc5a25573afd40cc602406c388",
+  "fetch": {
+    "Sources/MuseoCore/RingButtonMap.swift": "Sources/MuseoCore/RingButtonMap.swift",
+    "Sources/MuseoFirmware/RingFirmwareUpdater.swift": "Sources/MuseoKit/RingFirmwareUpdater.swift",
+    "Sources/MuseoFirmware/Resources/MuseRing.zip": "Sources/MuseoKit/Resources/MuseRing.zip"
+  },
+  "sha256": {
+    "Package.swift": "ea5bc470b5ddbdad24218aa7c1da92db613a3f533d3f0a5727c2ba213e4242cd",
+    "Sources/MuseoCore/LiveOpusStream.swift": "63bfda3faaabbf4903c5cb9ddeb19fb9ec7a1a317aa0fd766f880b914b3c401e",
+    "Sources/MuseoCore/RingBLEManager.swift": "733b45db7fd899baaab584be465ba8428840927957112ab359db8fc9171a81fc",
+    "Sources/MuseoCore/TreatyProtocol.swift": "6358d356ddc875485a3e20986968a3eadd690fc05bd1b05434b9a77402954c34",
+    "Sources/MuseoCore/ConnectionAttemptDeadline.swift": "fcae724475530d1cc6ef081a8fd6280ebd50dc77f466dfeb52135a00d5fa7bd5",
+    "Sources/MuseoMac/MacRing.swift": "983ea9fd8459dabe40c056dd6f94a198bf6f3f8720692f7fcc77c617a3aba0cb",
+    "Sources/MuseoCore/RingButtonMap.swift": "8a322fdd30001dc0fdffdd70539de6467791f137ed31683416c43255566a1956",
+    "Sources/MuseoFirmware/RingFirmwareUpdater.swift": "d7fa3926f5827ffe119c6e87342fe6757647e3fbf34841482ed25c16bb9e78e1",
+    "Sources/MuseoFirmware/Resources/MuseRing.zip": "bfb21d10196d096734f4c9ed2e04d25b7e2993748afba916e7c6fcf493c72ea2"
+  }
+}

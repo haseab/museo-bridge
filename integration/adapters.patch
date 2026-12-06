@@ -1,0 +1,52 @@
+--- a/Sources/MuseoCore/RingButtonMap.swift
++++ b/Sources/MuseoCore/RingButtonMap.swift
+@@ -154,14 +154,7 @@
+         guard supportsButtonMap else { completion(.refused("this firmware has no button map")); return }
+         guard pendingButtonMapWrite == nil else { completion(.refused("a write is already waiting")); return }
+         if let problem = map.problem { completion(.refused(problem)); return }
+-        if pendingDeletion != nil {
+-            guard waits > 0 else { completion(.refused("the ring is busy")); return }
+-            isButtonMapWriteQueued = true
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+-                self?.setButtonMap(map, waits: waits - 1, completion: completion)
+-            }
+-            return
+-        }
++        // This live-only client has no per-file deletion or tidy operations.
+         let timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: false) { [weak self] _ in
+             self?.finishButtonMapWrite(.timedOut)
+         }
+--- a/Sources/MuseoFirmware/RingFirmwareUpdater.swift
++++ b/Sources/MuseoFirmware/RingFirmwareUpdater.swift
+@@ -40,8 +40,11 @@
+         return "\(month).\(String(digits[6...7]))"
+     }
+ 
+-    static var packageURL: URL? {
+-        Bundle.module.url(forResource: zipName, withExtension: "zip")
++    package static var packageURL: URL? {
++        if let resources = Bundle.main.resourceURL,
++           let embedded = Bundle(url: resources.appendingPathComponent("MuseoKit_MuseoFirmware.bundle")),
++           let url = embedded.url(forResource: zipName, withExtension: "zip") { return url }
++        return Bundle.module.url(forResource: zipName, withExtension: "zip")
+     }
+ }
+ 
+@@ -99,7 +102,7 @@
+         super.init()
+     }
+ 
+-    func attach(_ ble: RingBLEManager) {
++    package func attach(_ ble: RingBLEManager) {
+         self.ble = ble
+     }
+ 
+@@ -239,7 +242,7 @@
+     }
+ 
+     private func fail(_ message: String) {
+-        phase = .failed(message.kitQuiet)
++        phase = .failed(message)
+         status = ""
+         resetTiming()
+         endBackgroundTask()

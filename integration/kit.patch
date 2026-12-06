@@ -1,0 +1,499 @@
+diff --git a/Package.swift b/Package.swift
+index 8dc3f96..476db37 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -1,6 +1,17 @@
+ // swift-tools-version: 6.2
+ import PackageDescription
+ 
++var iosSettings: [SwiftSetting] = [.swiftLanguageMode(.v5)]
++#if compiler(>=6.2)
++iosSettings += [.defaultIsolation(MainActor.self),
++    .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
++    .enableUpcomingFeature("InferIsolatedConformances"),
++    .enableUpcomingFeature("InferSendableFromCaptures"),
++    .enableUpcomingFeature("GlobalActorIsolatedTypesUsability"),
++    .enableUpcomingFeature("DisableOutwardActorInference"),
++    .enableUpcomingFeature("MemberImportVisibility")]
++#endif
++
+ // museo kit: everything that talks to the museo ring.
+ //
+ // MuseoCore is bluetooth and the ring's protocol (Treaty): connect, stream, sync, decode.
+@@ -13,15 +24,18 @@ import PackageDescription
+ 
+ let package = Package(
+     name: "MuseoKit",
+-    platforms: [.iOS("26.0")],
++    platforms: [.iOS("26.0"), .macOS(.v14)],
+     products: [
+         .library(name: "MuseoKit", targets: ["MuseoKit"]),
++        .library(name: "MuseoMac", targets: ["MuseoMac"]),
+     ],
+     dependencies: [
+         // Firmware updates over MCUboot / SMP.
+         .package(url: "https://github.com/NordicSemiconductor/IOS-nRF-Connect-Device-Manager", exact: "1.14.6"),
+     ],
+     targets: [
++        .target(name: "MuseoFirmware", dependencies: ["MuseoCore", .product(name: "iOSMcuManagerLibrary", package: "IOS-nRF-Connect-Device-Manager")], resources: [.copy("Resources/MuseRing.zip")], swiftSettings: [.swiftLanguageMode(.v5)]),
++        .target(name: "MuseoMac", dependencies: ["MuseoCore", "MuseoFirmware", .product(name: "iOSMcuManagerLibrary", package: "IOS-nRF-Connect-Device-Manager")], swiftSettings: [.swiftLanguageMode(.v5)]),
+         // Compiled exactly as the original ring kit was: Swift 5 mode, no default actor.
+         .target(
+             name: "MuseoCore",
+@@ -42,16 +56,7 @@ let package = Package(
+                 .copy("Resources/MuseRing.zip"),
+                 .process("Resources/Media.xcassets"),
+             ],
+-            swiftSettings: [
+-                .swiftLanguageMode(.v5),
+-                .defaultIsolation(MainActor.self),
+-                .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
+-                .enableUpcomingFeature("InferIsolatedConformances"),
+-                .enableUpcomingFeature("InferSendableFromCaptures"),
+-                .enableUpcomingFeature("GlobalActorIsolatedTypesUsability"),
+-                .enableUpcomingFeature("DisableOutwardActorInference"),
+-                .enableUpcomingFeature("MemberImportVisibility"),
+-            ]
++            swiftSettings: iosSettings
+         ),
+     ]
+ )
+diff --git a/Sources/MuseoCore/LiveOpusStream.swift b/Sources/MuseoCore/LiveOpusStream.swift
+index 1437e36..ee570e5 100644
+--- a/Sources/MuseoCore/LiveOpusStream.swift
++++ b/Sources/MuseoCore/LiveOpusStream.swift
+@@ -128,6 +128,7 @@ package final class LiveOpusStream {
+         }
+         guard error == nil, status != .error,
+               let channel = output.int16ChannelData, output.frameLength > 0 else {
++            if let error { NSLog("[muse][live-decode] %@", error.localizedDescription) }
+             return []
+         }
+         return Array(UnsafeBufferPointer(start: channel[0], count: Int(output.frameLength)))
+diff --git a/Sources/MuseoCore/RingBLEManager.swift b/Sources/MuseoCore/RingBLEManager.swift
+index 458df68..6497a2c 100644
+--- a/Sources/MuseoCore/RingBLEManager.swift
++++ b/Sources/MuseoCore/RingBLEManager.swift
+@@ -89,7 +89,42 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     /// How long a cached level is worth showing before we'd rather show nothing.
+     private static let batteryCacheLifetime: TimeInterval = 60 * 60
+ 
+-    @Published public private(set) var state: RingConnectionState = .idle
++    public var onConnectionDiagnostic: ((String) -> Void)?
++    public var automaticallyReconnect = true
++    public var connectionTimeout: TimeInterval = 0
++    private let connectionDeadline = ConnectionAttemptDeadline()
++    @Published public private(set) var connectionDetail = "Ready to find a ring."
++    @Published public private(set) var lastConnectionError: String?
++    @Published public private(set) var state: RingConnectionState = .idle {
++        didSet { if oldValue != state { connectionLog("State: \(oldValue.rawValue) → \(state.rawValue)") } }
++    }
++
++    private func connectionLog(_ message: String) {
++        NSLog("Museo Bluetooth: %@", message)
++        onConnectionDiagnostic?(message)
++    }
++
++    private func reportConnectionError(_ stage: String, _ error: Error) {
++        let e = error as NSError
++        let message = "\(stage): \(e.localizedDescription) [\(e.domain) \(e.code)]"
++        lastConnectionError = message
++        connectionDetail = "Connection failed. Retry or choose Pair again."
++        connectionLog(message)
++        notePossibleBondFailure(error)
++    }
++
++    private func armConnectionDeadline() {
++        connectionDeadline.cancel()
++        guard connectionTimeout > 0 else { return }
++        connectionDeadline.begin(after: connectionTimeout) { [weak self] in
++            guard let self, self.hasActiveLink, !self.isProtocolReady else { return }
++            self.disconnect()
++            self.lastConnectionError = "The ring did not finish connecting within \(Int(self.connectionTimeout)) seconds. The attempt was cancelled."
++            self.connectionDetail = "Connection timed out. Retry, or choose Pair again to start fresh."
++            self.state = .failed
++            self.connectionLog(self.lastConnectionError!)
++        }
++    }
+     @Published public private(set) var deviceName = "muse ring"
+     @Published public private(set) var connectedRingID: UUID?
+     @Published public private(set) var rssi: Int?
+@@ -206,6 +241,9 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     @Published public var suppressMuseCardCaptures = false
+     /// Fired when a live capture ends after about 1.4s of silence.
+     package var onLiveCaptureEnd: (() -> Void)?
++    /// Opt in only for clients whose firmware reports the release through E1.
++    /// The packet inactivity timer remains the fallback when no state arrives.
++    package var endLiveCaptureOnRecordingStopped = false
+     /// App-owned Live Activity hooks. Hardware never imports WidgetKit.
+     package var onCaptureStateChange: ((Bool, Date?) -> Void)?
+     package var onSyncStarted: ((Int) -> Void)?
+@@ -249,6 +287,9 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     /// by `0x0C`, as muse 54 reads it). Asked once per connection, so it's fresh after an
+     /// update restarts the ring. Kept while the ring is away; nil until it answers, and
+     /// again once the ring is forgotten.
++    @Published public internal(set) var buttonMap: RingButtonMap?
++    var pendingButtonMapWrite: PendingButtonMapWrite?
++    var isButtonMapWriteQueued = false
+     @Published public private(set) var firmwareVersion: String?
+     private var userRequestedDisconnect = false
+     private var firmwareDisconnectContinuations: [CheckedContinuation<Void, Never>] = []
+@@ -316,11 +357,15 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+ 
+     private func startCentral() {
+         guard central == nil else { return }
++        #if os(macOS)
++        central = CBCentralManager(delegate: self, queue: .main)
++        #else
+         central = CBCentralManager(
+             delegate: self,
+             queue: .main,
+             options: [CBCentralManagerOptionRestoreIdentifierKey: Self.centralRestoreIdentifier]
+         )
++        #endif
+     }
+ 
+     /// True when the central is powered on. Nil before `startCentral()` —
+@@ -332,6 +377,9 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     // MARK: - Connection
+ 
+     public func scan() {
++        connectionLog("Scan requested; Bluetooth state=\(central?.state.rawValue ?? -1)")
++        connectionDetail = "Scanning for nearby rings…"
++        lastConnectionError = nil
+         // First BLE use creates the central, which also shows the permission prompt.
+         startCentral()
+         guard let central else {
+@@ -554,6 +602,10 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         self.rssi = rssi
+         deviceName = name
+         state = .connecting
++        lastConnectionError = nil
++        connectionDetail = "Connecting to \(name)… Waiting for Bluetooth."
++        connectionLog("Connect requested: \(name), id=\(peripheral.identifier), RSSI=\(rssi.map(String.init) ?? "unknown")")
++        armConnectionDeadline()
+         isConnected = false
+         peripheral.delegate = self
+         frameDecoder.reset()
+@@ -564,7 +616,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         rxCharacteristic = nil
+         central.connect(
+             peripheral,
+-            options: [CBConnectPeripheralOptionEnableAutoReconnect: true]
++            options: [CBConnectPeripheralOptionEnableAutoReconnect: automaticallyReconnect]
+         )
+         if remember {
+             preferredPeripheralID = peripheral.identifier
+@@ -621,6 +673,11 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     /// reconnect works even when the ring is still held by iOS and not advertising.
+     public func disconnect() {
+         userRequestedDisconnect = true
++        scanPending = false
++        connectionDeadline.cancel()
++        central?.stopScan()
++        connectionDetail = "Disconnected. Automatic retries stopped."
++        connectionLog("User cancelled connection/scanning; automatic retries stopped")
+         finishNearbyScan()
+         if isCapturing {
+             stopAudioCapture(saveCard: !suppressMuseCardCaptures)
+@@ -628,19 +685,27 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         abortOfflineSync()
+ 
+         let connectedPeripheral = peripheral
+-        if isProtocolReady {
++        buttonMap = nil
++        finishButtonMapWrite(.refused("ring disconnected"))
++        let wasReady = isProtocolReady
++        if wasReady {
+             send(.setRecord, payload: Data([0x00]))
+             print("[muse][ble] recording stopped before disconnect (0x17=0)")
+         }
+ 
+-        if let connectedPeripheral {
++        if wasReady, let connectedPeripheral {
+             // Give the queued Treaty write a brief chance to reach the ring before
+             // CoreBluetooth tears down the link.
+             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, connectedPeripheral] in
+                 guard let self else { return }
++                // Do not cancel a new attempt started during the write grace period.
++                guard self.userRequestedDisconnect else { return }
+                 self.central?.cancelPeripheralConnection(connectedPeripheral)
+             }
+         }
++        if !wasReady, let connectedPeripheral {
++            central?.cancelPeripheralConnection(connectedPeripheral)
++        }
+         stopTimers()
+         peripheral = nil
+         connectedRingID = nil
+@@ -687,14 +752,14 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     }
+ 
+     /// The ring confirmed the LE bond this connection (bindCheckAck).
+-    @Published private(set) var isBondConfirmed = false
++    @Published public private(set) var isBondConfirmed = false
+ 
+     /// The iOS bond record is dead. More 0x19 asks will not fix it.
+     /// Forget the ring in the picker and pair again.
+-    @Published private(set) var needsHardRepair = false
++    @Published public private(set) var needsHardRepair = false
+ 
+     /// A pairing ask is in flight right now.
+-    @Published private(set) var isBondLinking = false
++    @Published public private(set) var isBondLinking = false
+ 
+     private var bondAsksThisConnection = 0
+     private var bindCheckAnswered = false
+@@ -715,6 +780,12 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     /// missed on a locked phone. If none produce a bond, iOS likely holds a
+     /// dead record. Forget the ring and pair again.
+     private func triggerPairingIfNeeded() {
++        // Manufacturer fix from MuseoKit 0.4.0 (51bbf80): a Mac must not
++        // request the media-control bond. Streaming and sync work without it;
++        // a Mac bond can replace the ring's existing phone bond.
++        #if os(macOS)
++        return
++        #else
+         guard !isBondConfirmed, !needsHardRepair, bondAsksThisConnection < 3 else { return }
+         guard let ringID = connectedRingID?.uuidString ?? preferredPeripheralID?.uuidString else { return }
+         // A prior mark with no contradiction yet: wait for the bindCheckAck
+@@ -722,6 +793,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         if bondedRingIDs.contains(ringID), bondAsksThisConnection == 0, !bindCheckAnswered { return }
+         bondAsksThisConnection += 1
+         isBondLinking = true
++        connectionLog("Pairing request sent, attempt \(bondAsksThisConnection)/3")
+         send(.touchStartSecurity)
+         print("[muse][ble] triggered encrypted pairing (0x19, attempt \(bondAsksThisConnection))")
+         // The handshake takes a beat — re-query once it has had time to land.
+@@ -739,6 +811,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+                 self.logBond("ring still not bound after 3 asks, forget and pair again")
+             }
+         }
++        #endif
+     }
+ 
+     private func handleBindCheckAck(_ payload: Data) {
+@@ -746,6 +819,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         print("[muse][ble] bind check ack: \(TreatyProtocolCodec.hex(payload))")
+         // Nonzero first byte means the firmware holds a bond. See RING.md.
+         let bound = payload.first.map { $0 != 0 } ?? false
++        connectionLog("Ring reports pairing bound=\(bound)")
+         if bound {
+             if !isBondConfirmed { logBond("bonded") }
+             isBondConfirmed = true
+@@ -812,6 +886,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     }
+ 
+     private func logBond(_ summary: String) {
++        connectionLog("Pairing: \(summary)")
+         print("[muse][ble] \(summary)")
+     }
+ 
+@@ -855,6 +930,8 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         let version = "\(bytes[0]).\(bytes[1])"
+         print("[muse][ble] ring runs firmware \(version)")
+         if firmwareVersion != version { firmwareVersion = version }
++        connectionLog("Ring firmware: \(version)")
++        if supportsButtonMap, buttonMap == nil { requestButtonMap() }
+     }
+ 
+     // MARK: - Capture delivery
+@@ -1098,6 +1175,14 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         ringIsRecording = state.isRecording
+         ringIsRecordingOffline = state.isRecording
+ 
++        if endLiveCaptureOnRecordingStopped, !state.isRecording,
++           isCapturing, isAutoCapturing {
++            // Explicit firmware release: finish now, without resetting the
++            // 1.4-second inactivity timer. Also handles release-only firmware
++            // where no matching recording-start E1 was received.
++            stopAudioCapture(saveCard: !suppressMuseCardCaptures)
++        }
++
+         if state.isRecording && !wasRecording {
+             recordingStartedAt = Date()
+             print("[muse][ble] ring recording started (\(state.fileCount) file(s) stored)")
+@@ -1123,6 +1208,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     private func handle(_ frame: TreatyFrame) {
+         guard let command = TreatyCommand(rawValue: frame.command) else { return }
+ 
++        if command == .errorState, let code = frame.payload.first, handleButtonMapReply(code) { return }
+         if handleOfflineFrame(frame) { return }
+ 
+         switch command {
+@@ -1142,6 +1228,8 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+             if !frame.payload.isEmpty {
+                 handleRecordParams(frame.payload)
+             }
++        case .buttonMapApply:
++            handleButtonMap(frame.payload)
+         case .setRecordBitrate:
+             // The ack payload is a status byte, not a bitrate code — reading it as
+             // one and "correcting" it is how you get an endless write loop.
+@@ -1268,6 +1356,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     // MARK: - CBCentralManagerDelegate
+ 
+     public func centralManagerDidUpdateState(_ central: CBCentralManager) {
++        connectionLog("Bluetooth controller state=\(central.state.rawValue), authorization=\(CBCentralManager.authorization.rawValue)")
+         switch central.state {
+         case .poweredOn:
+             if scanPending {
+@@ -1291,6 +1380,10 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+                 state = .idle
+             }
+         case .poweredOff, .unauthorized, .unsupported:
++            connectionDeadline.cancel()
++            connectionDetail = central.state == .unauthorized
++                ? "Bluetooth permission denied. Allow Museo Bridge in System Settings → Privacy & Security → Bluetooth."
++                : "Bluetooth is unavailable. Turn it on in macOS Bluetooth settings."
+             state = .bluetoothOff
+         default:
+             state = .idle
+@@ -1395,6 +1488,14 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     }
+ 
+     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
++        guard !userRequestedDisconnect, self.peripheral === peripheral else {
++            connectionLog("Ignored late connection after cancel: \(peripheral.identifier)")
++            central.cancelPeripheralConnection(peripheral)
++            return
++        }
++        connectionDetail = "Bluetooth connected. Discovering ring services…"
++        connectionLog("Bluetooth link established: \(peripheral.identifier); starting a fresh protocol-discovery deadline")
++        armConnectionDeadline()
+         state = .connected
+         connectedRingID = peripheral.identifier
+         preferredPeripheralID = peripheral.identifier
+@@ -1424,6 +1525,14 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     }
+ 
+     private func handleDisconnect(_ disconnected: CBPeripheral, isReconnecting: Bool, error: Error?) {
++        guard self.peripheral === disconnected else {
++            connectionLog("Ignored disconnect callback from cancelled/old session: \(disconnected.identifier)")
++            return
++        }
++        connectionDeadline.cancel()
++        if let error { reportConnectionError("Bluetooth disconnected", error) }
++        else { connectionLog("Bluetooth link disconnected without an error") }
++        connectionDetail = "Ring disconnected. Choose Retry or Pair again."
+         notePossibleBondFailure(error)
+         if isCapturing {
+             stopAudioCapture(saveCard: !suppressMuseCardCaptures)
+@@ -1438,6 +1547,8 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         didRunProtocolStartup = false
+         didCorrectBitrate = false
+         didResetNoiseReduction = false
++        buttonMap = nil
++        finishButtonMapWrite(.refused("ring disconnected"))
+         isConnected = false
+         isBondConfirmed = false
+         bondAsksThisConnection = 0
+@@ -1448,7 +1559,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+ 
+         resumeFirmwareDisconnectWaiters()
+ 
+-        if isReconnecting && !userRequestedDisconnect && !isFirmwareUpdateInProgress {
++        if automaticallyReconnect && isReconnecting && !userRequestedDisconnect && !isFirmwareUpdateInProgress {
+             peripheral = disconnected
+             disconnected.delegate = self
+             state = .connecting
+@@ -1465,7 +1576,7 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     /// it in the controller, so one request replaces app-side retry polling. It
+     /// survives suspension; state restoration covers termination.
+     private func armPendingReconnect(to candidate: CBPeripheral?) {
+-        guard !userRequestedDisconnect, !isFirmwareUpdateInProgress, let central, centralPoweredOn else { return }
++        guard automaticallyReconnect, !userRequestedDisconnect, !isFirmwareUpdateInProgress, let central, centralPoweredOn else { return }
+ 
+         let target = candidate ?? preferredPeripheralID.flatMap {
+             central.retrievePeripherals(withIdentifiers: [$0]).first
+@@ -1476,12 +1587,19 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         target.delegate = self
+         central.connect(
+             target,
+-            options: [CBConnectPeripheralOptionEnableAutoReconnect: true]
++            options: [CBConnectPeripheralOptionEnableAutoReconnect: automaticallyReconnect]
+         )
+         print("[muse][ble] reconnect pending with iOS for \(target.name ?? target.identifier.uuidString)")
+     }
+ 
+     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
++        guard !userRequestedDisconnect, self.peripheral === peripheral else {
++            connectionLog("Ignored failure callback after cancellation: \(peripheral.identifier)")
++            return
++        }
++        connectionDeadline.cancel()
++        if let error { reportConnectionError("Could not connect", error) }
++        else { connectionDetail = "Connection failed. Retry or choose Pair again."; connectionLog(connectionDetail) }
+         state = .failed
+         print("[muse][ble] failed to connect: \(error?.localizedDescription ?? "unknown")")
+         notePossibleBondFailure(error)
+@@ -1499,14 +1617,19 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+     }
+ 
+     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+-        guard error == nil else { return }
++        guard self.peripheral === peripheral, !userRequestedDisconnect else { return }
++        if let error { reportConnectionError("Service discovery failed", error); return }
++        connectionLog("Services discovered: \(peripheral.services?.map { $0.uuid.uuidString }.joined(separator: ", ") ?? "none")")
++        connectionDetail = "Discovering audio and control characteristics…"
+         peripheral.services?.forEach { service in
+             peripheral.discoverCharacteristics(nil, for: service)
+         }
+     }
+ 
+     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+-        guard error == nil else { return }
++        guard self.peripheral === peripheral, !userRequestedDisconnect else { return }
++        if let error { reportConnectionError("Characteristic discovery failed", error); return }
++        connectionLog("Characteristics discovered for service \(service.uuid): \(service.characteristics?.count ?? 0)")
+ 
+         for characteristic in service.characteristics ?? [] {
+             if characteristic.uuid == Self.txUUID {
+@@ -1528,6 +1651,10 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+ 
+         if isProtocolReady && !didRunProtocolStartup {
+             didRunProtocolStartup = true
++            connectionDeadline.cancel()
++            connectionDetail = "Connected. Ring audio and controls are ready."
++            lastConnectionError = nil
++            connectionLog("Ring protocol ready; checking pairing state")
+             queryBondState()
+             triggerPairingIfNeeded()
+             setCurrentTime()
+@@ -1541,8 +1668,21 @@ public final class RingBLEManager: NSObject, ObservableObject, CBCentralManagerD
+         }
+     }
+ 
++    public func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
++        guard self.peripheral === peripheral, !userRequestedDisconnect else { return }
++        if let error { reportConnectionError("Notification subscription failed for \(characteristic.uuid)", error) }
++        else { connectionLog("Notifications \(characteristic.uuid): enabled=\(characteristic.isNotifying)") }
++    }
++
++    public func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
++        guard self.peripheral === peripheral, !userRequestedDisconnect else { return }
++        if let error { reportConnectionError("Bluetooth write failed for \(characteristic.uuid)", error) }
++    }
++
+     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+-        guard error == nil, let data = characteristic.value else { return }
++        guard self.peripheral === peripheral, !userRequestedDisconnect else { return }
++        if let error { reportConnectionError("Read/notification failed for \(characteristic.uuid)", error); return }
++        guard let data = characteristic.value else { return }
+ 
+         if characteristic.uuid == Self.batteryCharUUID {
+             if let raw = data.first {
+diff --git a/Sources/MuseoCore/TreatyProtocol.swift b/Sources/MuseoCore/TreatyProtocol.swift
+index 2541242..0e94cbe 100644
+--- a/Sources/MuseoCore/TreatyProtocol.swift
++++ b/Sources/MuseoCore/TreatyProtocol.swift
+@@ -35,6 +35,9 @@ enum TreatyCommand: UInt8 {
+     case setRecordBitrate = 0x1D
+     /// The ring's answer to `getRecordBitrate`: bitrate code, noise reduction, AGC.
+     case recordParams = 0x1E
++    case setButtonMap = 0x2B
++    case getButtonMap = 0x2C
++    case buttonMapApply = 0x2D
+     case errorState = 0xE0
+     case systemState = 0xE1
+     case getSystemState = 0xE2

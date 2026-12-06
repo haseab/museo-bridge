@@ -1,0 +1,13 @@
+.build/
+dist/
+.DS_Store
+.swiftpm/
+DerivedData/
+.env
+.env.*
+*.wav
+*.opus
+*.zip
+*.log
+VERIFICATION.md
+RECORDING-DIAGNOSIS.md
