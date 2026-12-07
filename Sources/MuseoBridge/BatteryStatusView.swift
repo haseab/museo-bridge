@@ -28,6 +28,7 @@ struct BatteryStatusView: View {
                 if model.batteryHistory.ringID == model.manager.connectedRingID ||
                     model.batteryHistory.ringID == model.manager.preferredPeripheralID,
                    !model.batteryHistory.readings.isEmpty {
+                    BatteryHistoryChart(readings: model.batteryHistory.readings, now: context.date)
                     DisclosureGroup("Recent battery readings") {
                         ForEach(Array(model.batteryHistory.readings.suffix(8).reversed()), id: \.at) { reading in
                             HStack {

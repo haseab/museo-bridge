@@ -228,7 +228,7 @@ final class BridgeModel: ObservableObject {
     }
 
     init() {
-        recordConnectionEvent("Museo Bridge 0.3.1 launched; separate link and protocol-discovery deadlines (20s each), automatic reconnect off")
+        recordConnectionEvent("Museo Bridge 0.3.2 launched; separate link and protocol-discovery deadlines (20s each), automatic reconnect off")
         recordConnectionEvent("Manufacturer Mac policy: connect by BLE scan; never request the media-control pairing bond (MuseoKit 0.4.0 fix)")
         firmware.$phase.receive(on: RunLoop.main).sink { [weak self] phase in
             guard let self else { return }

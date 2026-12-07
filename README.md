@@ -11,6 +11,7 @@ A macOS menu-bar app that connects a Museo ring to [Superwhisper](https://superw
 - Update supported nRF54L15 rings through the manufacturer's Bluetooth firmware updater, with progress and version verification.
 - Map click gestures to streaming, media controls, memory recording, or nothing on firmware 1.73+. Hold-to-stream remains fixed in firmware.
 - Show reported charging status, reading age, battery history and charge trend, with manual refresh.
+- Plot live battery history with five-minute time labels; scroll older readings or follow the newest automatically.
 
 This is an independent preview application, not an official Museo product.
 
@@ -47,7 +48,7 @@ Button changes are only sent after a user selection, and success requires readin
 
 ### Battery and diagnostics
 
-Battery status and percentages are the ring's reported values, not direct current/voltage measurements. Trends use fresh readings spanning at least one minute and cannot cross reconnects, charging-state changes or gaps over three minutes. History is bounded and pruned on fresh readings. Cached/stale readings are labeled.
+Battery status and percentages are the ring's reported values, not direct current/voltage measurements. Trends use fresh readings spanning at least one minute and cannot cross reconnects, charging-state changes or gaps over three minutes. History is bounded and pruned on fresh readings. Cached/stale readings are labeled. The graph shows a 30-minute viewport across the retained history, with five-minute time labels. It plots every fresh reading, breaks lines at gaps/session/state changes, and follows new readings unless you turn off **Follow latest**. **Latest** jumps back to the newest window. Select the graph to inspect a reading’s exact time and percentage.
 
 Connection logs live in `~/Library/Logs/Museo Bridge/connection.log`, rotate around 1 MB and include device identifiers. Review them before sharing. Audio payloads, pairing keys and transcriptions are not written to these logs. **Start fresh** clears the app's selection; it cannot remove macOS's saved Bluetooth pairing.
 

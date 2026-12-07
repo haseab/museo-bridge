@@ -36,6 +36,25 @@ import Foundation
         precondition(history.readings.count == BatteryHistory.maximumCount)
         history.record(ringID: otherRing, percent: 50, charging: true, at: start.addingTimeInterval(100_000), session: session)
         precondition(history.readings.count == 1)
+        let plotStart = Date(timeIntervalSince1970: 300_000)
+        let input = [
+            BatteryHistory.Reading(at: plotStart, percent: 10, charging: true, session: session),
+            BatteryHistory.Reading(at: plotStart.addingTimeInterval(60), percent: 20, charging: true, session: session),
+            BatteryHistory.Reading(at: plotStart.addingTimeInterval(120), percent: 21, charging: false, session: session),
+            BatteryHistory.Reading(at: plotStart.addingTimeInterval(400), percent: 22, charging: false, session: session),
+            BatteryHistory.Reading(at: plotStart.addingTimeInterval(450), percent: 23, charging: false, session: newSession)
+        ]
+        let plot = BatteryGraphData(readings: input, now: plotStart.addingTimeInterval(500))
+        precondition(plot.points.map(\.segment) == [0, 0, 1, 2, 3], "Never draw across state, gap, or session changes")
+        precondition(plot.domain.lowerBound == plotStart)
+        precondition(plot.domain.upperBound.timeIntervalSince(plotStart) == BatteryGraphData.visibleDuration)
+        precondition(plot.latestPosition == plotStart)
+        let longPlot = BatteryGraphData(readings: [input[0], .init(at: plotStart.addingTimeInterval(7200), percent: 80, charging: true, session: session)], now: plotStart.addingTimeInterval(7200))
+        precondition(longPlot.latestPosition == longPlot.domain.upperBound.addingTimeInterval(-1800))
+        precondition(longPlot.domain.upperBound.timeIntervalSince1970.truncatingRemainder(dividingBy: 300) == 0)
+        let expired = BatteryGraphData(readings: input, now: plotStart.addingTimeInterval(100_000))
+        precondition(expired.points.isEmpty)
+        print("Battery graph checks passed: five-minute bounds, 30-minute viewport, full-history scroll domain and isolated line segments.")
         print("Battery history checks passed: fresh-only data, bounds, deduplication, rising/steady/falling, stale/gap/session/charging isolation, persistence and retention.")
     }
 }
