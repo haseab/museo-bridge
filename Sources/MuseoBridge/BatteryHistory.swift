@@ -1,6 +1,6 @@
 import Foundation
 
-/// Only readings received from the ring enter this history; cached UI values never do.
+/// Bounded live-status cache; BatteryArchive retains durable history. Cached UI values never enter either.
 struct BatteryHistory: Codable {
     struct Reading: Codable, Equatable {
         let at: Date

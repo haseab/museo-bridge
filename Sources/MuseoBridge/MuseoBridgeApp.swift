@@ -4,6 +4,7 @@ import MuseoMac
 
 @main
 struct MuseoBridgeApp: App {
+    @NSApplicationDelegateAdaptor(BridgeApplicationDelegate.self) private var delegate
     @StateObject private var model = BridgeModel()
 
     init() {
@@ -46,13 +47,42 @@ struct MuseoBridgeApp: App {
     }
 }
 
+/// Opening the already-running menu-bar app from Finder should reveal its controls.
+@MainActor
+final class BridgeApplicationDelegate: NSObject, NSApplicationDelegate {
+    private var terminating = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let model = BridgeWindowController.shared.activeModel else { return .terminateNow }
+        guard !model.firmwareBusy else { BridgeWindowController.shared.show(model: model); return .terminateCancel }
+        if !terminating {
+            terminating = true
+            Task {
+                await model.shutDown()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        BridgeWindowController.shared.reopen()
+        return true
+    }
+}
+
 /// Keep one on-demand control window; closing it never stops the shared model.
 @MainActor
 final class BridgeWindowController {
     static let shared = BridgeWindowController()
     private var window: NSWindow?
+    private weak var model: BridgeModel?
+
+    var activeModel: BridgeModel? { model }
+    func attach(model: BridgeModel) { self.model = model }
+    func reopen() { if let model { show(model: model) } }
 
     func show(model: BridgeModel) {
+        attach(model: model)
         if window == nil {
             let controller = NSHostingController(rootView: BridgeView(model: model))
             let window = NSWindow(contentViewController: controller)
@@ -102,7 +132,7 @@ struct BridgeMenu: View {
         Toggle("Ring controls Superwhisper", isOn: $model.automaticDictation).disabled(model.firmwareBusy)
         Button("Show latest WAV") { model.openRecording() }.disabled(model.latestRecording == nil)
         Divider()
-        Button("Quit Museo Bridge") { Task { await model.shutDown(); NSApplication.shared.terminate(nil) } }.disabled(model.firmwareBusy)
+        Button("Quit Museo Bridge") { NSApplication.shared.terminate(nil) }.disabled(model.firmwareBusy)
     }
 
 }

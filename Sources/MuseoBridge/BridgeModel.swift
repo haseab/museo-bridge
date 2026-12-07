@@ -14,6 +14,11 @@ final class BridgeModel: ObservableObject {
 
     @Published var batteryHistory = UserDefaults.standard.data(forKey: "batteryHistory.v1")
         .flatMap { try? JSONDecoder().decode(BatteryHistory.self, from: $0) } ?? BatteryHistory()
+    let batteryArchive = BatteryArchive()
+    private var batteryArchiveTask: Task<Void, Never>?
+    private var acceptingBatteryReadings = true
+    @Published var batteryArchiveRevision = 0
+    @Published var batteryArchiveNotice: String?
     @Published var batterySession = UUID()
     @Published var batteryRefreshStarted: Date?
     @Published var batteryRefreshNotice: String?
@@ -35,12 +40,21 @@ final class BridgeModel: ObservableObject {
     }
 
     private func captureBatteryReading(_ stamp: Date?) {
-        guard let stamp, stamp == manager.batteryReadAt, manager.isConnected, !manager.isBatteryEstimate,
+        guard acceptingBatteryReadings, let stamp, stamp == manager.batteryReadAt, manager.isConnected, !manager.isBatteryEstimate,
               let id = manager.connectedRingID, let percent = manager.batteryPercent else { return }
         if batteryHistory.record(ringID: id, percent: percent, charging: manager.batteryIsCharging,
                                  at: stamp, session: batterySession) {
-            if let data = try? JSONEncoder().encode(batteryHistory) {
-                UserDefaults.standard.set(data, forKey: "batteryHistory.v1")
+            let reading = BatteryHistory.Reading(at: stamp, percent: percent, charging: manager.batteryIsCharging, session: batterySession)
+            let previous = batteryArchiveTask
+            batteryArchiveTask = Task { [weak self, batteryArchive] in
+                await previous?.value
+                do {
+                    try await batteryArchive.append(ringID: id, reading: reading)
+                    self?.batteryArchiveRevision += 1
+                    self?.batteryArchiveNotice = nil
+                } catch {
+                    self?.batteryArchiveNotice = "Could not save battery history: \(error.localizedDescription)"
+                }
             }
             recordConnectionEvent("Fresh battery: \(percent)%, charging=\(manager.batteryIsCharging)")
         }
@@ -228,7 +242,27 @@ final class BridgeModel: ObservableObject {
     }
 
     init() {
-        recordConnectionEvent("Museo Bridge 0.3.2 launched; separate link and protocol-discovery deadlines (20s each), automatic reconnect off")
+        recordConnectionEvent("Museo Bridge 0.4.1 launched; separate link and protocol-discovery deadlines (20s each), automatic reconnect off")
+        let legacy = batteryHistory
+        batteryArchiveTask = Task { [weak self, batteryArchive] in
+            do {
+                try await batteryArchive.migrate(legacy)
+                if let id = self?.manager.preferredPeripheralID {
+                    let recent = try await batteryArchive.recent(for: id, now: Date())
+                    if let self, self.manager.preferredPeripheralID == id,
+                       (recent.last?.at ?? .distantPast) >= (self.batteryHistory.readings.last?.at ?? .distantPast) {
+                        var restored = BatteryHistory()
+                        for reading in recent {
+                            restored.record(ringID: id, percent: reading.percent, charging: reading.charging, at: reading.at, session: reading.session)
+                        }
+                        self.batteryHistory = restored
+                    }
+                }
+                self?.batteryArchiveRevision += 1
+            } catch {
+                self?.batteryArchiveNotice = "Could not open battery history: \(error.localizedDescription)"
+            }
+        }
         recordConnectionEvent("Manufacturer Mac policy: connect by BLE scan; never request the media-control pairing bond (MuseoKit 0.4.0 fix)")
         firmware.$phase.receive(on: RunLoop.main).sink { [weak self] phase in
             guard let self else { return }
@@ -275,6 +309,7 @@ final class BridgeModel: ObservableObject {
         ring.onSamples = { [weak self] samples in self?.receive(samples) }
         ring.onHold = { [weak self] active in self?.holdChanged(active) }
         ring.onError = { [weak self] message in self?.error = message }
+        BridgeWindowController.shared.attach(model: self)
         refreshDevices()
         Timer.publish(every: 1, on: .main, in: .common).autoconnect().sink { [weak self] _ in
             self?.refreshDevices()
@@ -372,8 +407,10 @@ final class BridgeModel: ObservableObject {
     func stop() { startRoutingOnLaunch = false; dictation.abort(); routing = false; audio.stop() }
 
     func shutDown() async {
+        acceptingBatteryReadings = false
         stop()
         await dictation.shutDown()
+        await batteryArchiveTask?.value
         do { try microphone.restore() }
         catch { self.error = "Could not restore the microphone: \(error.localizedDescription)" }
     }

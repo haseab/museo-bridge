@@ -25,10 +25,13 @@ struct BatteryStatusView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let note = model.batteryRefreshNotice { Text(note).font(.caption).foregroundStyle(.secondary) }
+                if let note = model.batteryArchiveNotice { Text(note).font(.caption).foregroundStyle(.orange) }
+                if let id = model.manager.connectedRingID ?? model.manager.preferredPeripheralID {
+                    BatteryHistoryChart(archive: model.batteryArchive, ringID: id, revision: model.batteryArchiveRevision, now: context.date)
+                }
                 if model.batteryHistory.ringID == model.manager.connectedRingID ||
                     model.batteryHistory.ringID == model.manager.preferredPeripheralID,
                    !model.batteryHistory.readings.isEmpty {
-                    BatteryHistoryChart(readings: model.batteryHistory.readings, now: context.date)
                     DisclosureGroup("Recent battery readings") {
                         ForEach(Array(model.batteryHistory.readings.suffix(8).reversed()), id: \.at) { reading in
                             HStack {

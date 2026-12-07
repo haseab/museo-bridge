@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [.package(path: "../museo-kit")],
     targets: [
-        .executableTarget(name: "MuseoBridge", dependencies: [.product(name: "MuseoMac", package: "museo-kit")]),
+        .executableTarget(name: "MuseoBridge", dependencies: [.product(name: "MuseoMac", package: "museo-kit")], linkerSettings: [.linkedLibrary("sqlite3")]),
     ],
     swiftLanguageModes: [.v5]
 )
